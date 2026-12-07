@@ -28,7 +28,7 @@ pub fn run(
             Some(fingerprint) => format!("/cert:fingerprint:sha256:{}", normalize_fingerprint(fingerprint)),
             None => "/cert:ignore".to_owned(),
         })
-        .args(["/dynamic-resolution", "/sound", "/gfx"]);
+        .args(["/dynamic-resolution", "/sound", "/gfx:avc420"]);
 
     // Extra FreeRDP arguments, separated by spaces; they come last, so they override the ones above.
     if let Some(extra) = std::env::var_os("FREERDP_ARGS") {
