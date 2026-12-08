@@ -55,7 +55,7 @@ Finder 双击文件时不会把路径放进命令行参数，而是启动 app �
 | deb（amd64、arm64） | cargo-packager | ubuntu-24.04(-arm) | 依赖 `freerdp3-sdl \| freerdp-sdl \| freerdp2-x11` |
 | rpm（x86_64、aarch64） | cargo-generate-rpm | 同上 | 依赖 `freerdp` |
 | Windows `*-setup.exe`（NSIS，x64） | cargo-packager | windows-latest | 自带 freerdp-nightly-windows 的 `sdl-freerdp.exe`（win64 vs2017，单文件），装在 `vds-connect.exe` 旁边 |
-| macOS `.dmg`（universal） | cargo-packager 出 `.app`，`hdiutil` 出 dmg | macos-14 | 自带 `jiangcuo/freerdp-macos` 的 `MacFreeRDP.app`（按 `.sha256` 校验），放在 `Contents/MacOS/`；需要 macOS 15 |
+| macOS `.dmg`（universal） | cargo-packager 出 `.app`，`hdiutil` 出 dmg | macos-latest | 自带 `jiangcuo/freerdp-macos` 的 `MacFreeRDP.app`（按 `.sha256` 校验），放在 `Contents/MacOS/`；需要 macOS 15 |
 
 配置在 `Cargo.toml` 的 `[package.metadata.packager]` 和 `[package.metadata.generate-rpm]`。`.vds` 关联：
 

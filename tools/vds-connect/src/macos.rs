@@ -50,7 +50,10 @@ declare_class!(
     unsafe impl NSApplicationDelegate for Delegate {
         #[method(application:openURLs:)]
         fn open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
-            for url in urls.iter() {
+            for index in 0..urls.len() {
+                let Some(url) = urls.get(index) else {
+                    continue;
+                };
                 // SAFETY: plain property getters of a valid NSURL.
                 let path = unsafe { url.isFileURL().then(|| url.path()).flatten() };
                 match path {
@@ -100,11 +103,11 @@ impl Delegate {
 }
 
 /// Runs the event loop, starting a session for each file opened; never returns.
+///
+/// Must be called on the main thread (invoked directly from `main`).
 pub fn run(log: Option<File>, console: bool) -> ! {
-    let Some(mtm) = MainThreadMarker::new() else {
-        tracing::error!("not on the main thread");
-        std::process::exit(1);
-    };
+    // SAFETY: `run` is only called from `main` on the process's main thread.
+    let mtm = unsafe { MainThreadMarker::new_unchecked() };
 
     let app = NSApplication::sharedApplication(mtm);
     // No Dock icon or menu bar: the FreeRDP window is the user interface.
