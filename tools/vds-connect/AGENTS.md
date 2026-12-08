@@ -64,7 +64,10 @@ Finder 双击文件时不会把路径放进命令行参数，而是启动 app �
 - Windows：NSIS 写注册表 `.vds` 关联；
 - macOS：`Info.plist` 的 `CFBundleDocumentTypes`。
 
-没有 Apple 开发者证书，app 只做临时签名（`codesign -s -`），首次打开要右键「打开」放行。
+配置了仓库 Secrets（`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD`）时，
+CI 用 `Developer ID Application` 证书由内向外做 Hardened Runtime 签名，并对 `.dmg` 提交 `notarytool` 公证与
+`stapler` 装订票据；未配置 Secrets 时自动回退为临时签名（`codesign -s -`，首次打开需右键「打开」放行）。
+macOS 编译时把 `MACOSX_DEPLOYMENT_TARGET` 设为 `Cargo.toml` 的 `minimum-system-version`（`15.0`）。
 
 图标源文件是 `packaging/icons/vds-connect.svg`，PNG/`.ico`/`.icns` 不入库，由 `packaging/icons/render.sh`
 （rsvg-convert、icotool、png2icns）生成到 `packaging/icons/out/`，CI 的 `icons` job 负责运行。PVE 网页里

@@ -173,29 +173,113 @@ jobs:
 
       - name: Build
         run: |
+          min_ver=$(sed -n 's/^minimum-system-version = "\(.*\)"/\1/p' Cargo.toml)
+          export MACOSX_DEPLOYMENT_TARGET="$min_ver"
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           mkdir -p target/universal-apple-darwin/release
           lipo -create -output target/universal-apple-darwin/release/vds-connect \
             target/aarch64-apple-darwin/release/vds-connect target/x86_64-apple-darwin/release/vds-connect
+          otool -l target/universal-apple-darwin/release/vds-connect | grep -A3 LC_BUILD_VERSION
+          otool -l target/universal-apple-darwin/release/vds-connect | \
+            awk -v min="$min_ver" '/minos/ { if ($2 != min) { print "unexpected minos:", $2 > "/dev/stderr"; exit 1 } }'
 
-      # No Developer ID: the app is signed ad hoc (once it holds MacFreeRDP) and the .dmg made
-      # here, so it holds the signed app.
+      # Sign with Developer ID and notarize when secrets are set; otherwise fall back to ad-hoc
+      # signing so forks and unconfigured builds still produce a .dmg.
       - name: Package
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable install cargo-packager --version "$CARGO_PACKAGER_VERSION" --locked
           cargo packager --release --target universal-apple-darwin --formats app
           out=target/universal-apple-darwin/release
-          codesign --force --deep -s - "$out/VDS Connect.app"
-          codesign --verify --deep --strict "$out/VDS Connect.app"
+          app="$out/VDS Connect.app"
+
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            cert_path="$RUNNER_TEMP/cert.p12"
+            keychain="$RUNNER_TEMP/build.keychain-db"
+            keychain_pw=$(uuidgen)
+            cleanup() {
+              rm -f "$cert_path"
+              security delete-keychain "$keychain" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+
+            printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$cert_path"
+            security create-keychain -p "$keychain_pw" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$keychain_pw" "$keychain"
+            security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain"
+            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+            identity_line=$(security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application:' | head -n 1)
+            identity=$(printf '%s\n' "$identity_line" | awk '{print $2}')
+            team_id=$(printf '%s\n' "$identity_line" | sed -n 's/.*(\([A-Z0-9]\{10\}\))".*/\1/p')
+            [ -n "$identity" ] && [ -n "$team_id" ]
+            echo "Signing with Team ID $team_id"
+
+            sign() {
+              codesign --force --options runtime --timestamp --sign "$identity" --keychain "$keychain" "$1"
+            }
+
+            # Sign inside-out: embedded Mach-O binaries/libraries, frameworks, MacFreeRDP.app, then VDS Connect.app.
+            embedded="$app/Contents/MacOS/MacFreeRDP.app"
+            if [ -d "$embedded" ]; then
+              while IFS= read -r -d '' bin; do
+                if file -b "$bin" | grep -q 'Mach-O'; then
+                  sign "$bin"
+                fi
+              done < <(find "$embedded" -type f -print0)
+              while IFS= read -r -d '' fw; do
+                sign "$fw"
+              done < <(find "$embedded" -type d -name '*.framework' -print0)
+              sign "$embedded"
+            fi
+            sign "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+          else
+            codesign --force --deep -s - "$app"
+            codesign --verify --deep --strict "$app"
+          fi
+
           mkdir "$RUNNER_TEMP/dmg"
-          ditto "$out/VDS Connect.app" "$RUNNER_TEMP/dmg/VDS Connect.app"
+          ditto "$app" "$RUNNER_TEMP/dmg/VDS Connect.app"
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           mkdir -p ../../dist
-          hdiutil create -volname "VDS Connect" -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format UDZO \
-            "../../dist/VDS-Connect_${version}_universal.dmg"
+          dmg="../../dist/VDS-Connect_${version}_universal.dmg"
+          hdiutil create -volname "VDS Connect" -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format UDZO "$dmg"
+
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            sign "$dmg"
+            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+              notary_out="$RUNNER_TEMP/notary.json"
+              xcrun notarytool submit "$dmg" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_PASSWORD" \
+                --team-id "$team_id" \
+                --wait \
+                --output-format json > "$notary_out"
+              cat "$notary_out"
+              status=$(jq -r '.status' "$notary_out")
+              if [ "$status" != "Accepted" ]; then
+                sub_id=$(jq -r '.id' "$notary_out")
+                xcrun notarytool log "$sub_id" \
+                  --apple-id "$APPLE_ID" \
+                  --password "$APPLE_APP_PASSWORD" \
+                  --team-id "$team_id" || true
+                exit 1
+              fi
+              xcrun stapler staple "$dmg"
+              xcrun stapler validate "$dmg"
+              spctl -a -t open --context context:primary-signature -v "$dmg"
+            fi
+          fi
           ls -la ../../dist
 
       - uses: actions/upload-artifact@v4
