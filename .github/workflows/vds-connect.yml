@@ -85,7 +85,8 @@ jobs:
       - name: Build
         run: |
           triple=$(echo '${{ matrix.target }}' | tr a-z- A-Z_)
-          export "CARGO_TARGET_${triple}_LINKER=musl-gcc" "CC_${{ matrix.target }}=musl-gcc"
+          cc_target=$(echo '${{ matrix.target }}' | tr - _)
+          export "CARGO_TARGET_${triple}_LINKER=musl-gcc" "CC_${cc_target}=musl-gcc"
           cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package
@@ -148,7 +149,7 @@ jobs:
 
   macos:
     needs: icons
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
