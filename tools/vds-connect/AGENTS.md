@@ -12,7 +12,8 @@
   rustls + 证书指纹 `ws_fingerprint` 校验），客户端连这个本地端口。
 
 FreeRDP 按 `rdp_fingerprint` 校验 RDP 证书（`/cert:fingerprint:sha256:`）；`mstsc.exe` 不支持指纹固定，
-由 Windows 默认机制处理证书。
+由 Windows 默认机制处理证书。若 `.vds` 文件包含 `delete-this-file=1`，读取并解析成功后会立刻删除该
+`.vds` 文件（删除失败仅记告警，不中断连接）。
 
 不带 `.vds` 参数启动（或传 `--config` / `--settings`）时，自动创建 `~/.vds-connect/config.toml`（若不存在
 则写入带注释的默认模板）并调起系统文本编辑器打开它（Windows `notepad.exe`、macOS `open -t`、Linux

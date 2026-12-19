@@ -17,6 +17,7 @@
 //! password=...
 //! ws_fingerprint=...         ; websocket only: SHA-256 of the WebSocket server certificate
 //! rdp_fingerprint=...        ; SHA-256 of the RDP server certificate
+//! delete-this-file=1         ; optional: remove the .vds file right after reading it
 //! ```
 //!
 //! Configuration: `~/.vds-connect/config.toml`. Environment variables `FREERDP_PATH` and
@@ -53,6 +54,8 @@ pub struct Connection {
     pub password: String,
     /// SHA-256 of the RDP server certificate, as hex; checked by FreeRDP.
     pub rdp_fingerprint: Option<String>,
+    /// Remove the `.vds` file right after reading it (`delete-this-file=1`).
+    pub delete_this_file: bool,
 }
 
 pub enum Transport {
@@ -109,6 +112,12 @@ fn open_config_and_exit() -> ! {
 fn connect(path: &Path, log: Option<File>, console: bool) -> Result<i32> {
     let text = fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let connection = parse(&text)?;
+    if connection.delete_this_file {
+        match fs::remove_file(path) {
+            Ok(()) => tracing::info!(path = %path.display(), "deleted .vds file"),
+            Err(error) => tracing::warn!(path = %path.display(), %error, "cannot delete .vds file"),
+        }
+    }
     let cfg = config::Config::load()?;
 
     let use_mstsc = match cfg.client {
@@ -231,6 +240,7 @@ fn parse(text: &str) -> Result<Connection> {
         username: take("username").context("missing `username`")?,
         password: take("password").context("missing `password`")?,
         rdp_fingerprint: take("rdp_fingerprint"),
+        delete_this_file: take("delete-this-file").as_deref() == Some("1"),
     })
 }
 
@@ -274,4 +284,18 @@ fn init_logging(console: bool) -> Option<File> {
     }
 
     child_output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_delete_this_file_flag() {
+        let base = "transport=tcp\naddress=127.0.0.1\nport=3389\nusername=u\npassword=p\n";
+        assert!(!parse(base).unwrap().delete_this_file);
+        assert!(parse(&format!("{base}delete-this-file=1\n")).unwrap().delete_this_file);
+        assert!(!parse(&format!("{base}delete-this-file=0\n")).unwrap().delete_this_file);
+        assert!(!parse(&format!("{base}delete=1\n")).unwrap().delete_this_file);
+    }
 }
