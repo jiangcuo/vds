@@ -1,9 +1,10 @@
 //! Locates the FreeRDP client.
 //!
-//! `FREERDP_PATH` (the client itself, or a directory holding it) comes first. Otherwise: on
-//! Windows the directory of this executable; on macOS the `MacFreeRDP.app` bundled next to this
-//! executable (`VDS Connect.app/Contents/MacOS`), `/opt/homebrew/bin` and `/usr/local/bin`;
-//! elsewhere `/usr/local/bin` and `/usr/bin`; then `PATH`.
+//! Search order: `FREERDP_PATH` environment variable, then `[freerdp] path` from `config.toml`
+//! (either the client itself or a directory holding it). Otherwise: on Windows the directory of
+//! this executable; on macOS the `MacFreeRDP.app` bundled next to this executable
+//! (`VDS Connect.app/Contents/MacOS`), `/opt/homebrew/bin` and `/usr/local/bin`; elsewhere
+//! `/usr/local/bin` and `/usr/bin`; then `PATH`.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -25,22 +26,29 @@ const NAMES: &[&str] = &[
     "wfreerdp",
 ];
 
-pub fn find() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("FREERDP_PATH") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-        if let Some(client) = search(&path) {
-            return Ok(client);
-        }
-        bail!("no FreeRDP client at FREERDP_PATH ({})", path.display());
+pub fn find(configured_path: Option<&str>) -> Result<PathBuf> {
+    if let Some(path) = env::var_os("FREERDP_PATH").filter(|v| !v.is_empty()) {
+        return resolve_explicit(&PathBuf::from(path), "FREERDP_PATH");
+    }
+
+    if let Some(path) = configured_path.filter(|v| !v.is_empty()) {
+        return resolve_explicit(Path::new(path), "freerdp.path in config.toml");
     }
 
     default_dirs()
         .iter()
         .find_map(|dir| search(dir))
-        .ok_or_else(|| anyhow::anyhow!("no FreeRDP client found; set FREERDP_PATH"))
+        .ok_or_else(|| anyhow::anyhow!("no FreeRDP client found; set FREERDP_PATH or freerdp.path in config.toml"))
+}
+
+fn resolve_explicit(path: &Path, source: &str) -> Result<PathBuf> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if let Some(client) = search(path) {
+        return Ok(client);
+    }
+    bail!("no FreeRDP client at {source} ({})", path.display());
 }
 
 fn search(dir: &Path) -> Option<PathBuf> {

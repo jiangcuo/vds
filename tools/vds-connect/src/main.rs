@@ -1,10 +1,12 @@
-//! vds-connect: opens a `.vds` connection file and runs FreeRDP on it.
+//! vds-connect: opens a `.vds` connection file and runs FreeRDP (or Windows `mstsc.exe`) on it.
 //!
-//! Usage: `vds-connect <file.vds>` (registered as the handler of `.vds` files). The file may be
-//! given as a `file://` URI, as desktop files with `%U` pass it. On macOS, started without one,
-//! it takes the files the Finder opens with it (see `macos`).
+//! Usage:
+//! - `vds-connect <file.vds>` (registered as the handler of `.vds` files; accepts `file://` URIs).
+//! - `vds-connect` (or `vds-connect --config`): creates `~/.vds-connect/config.toml` if missing
+//!   and opens it in the system text editor. On macOS, Finder opens `.vds` files via an Apple
+//!   Event after launch (see `macos`); launching the app directly opens `config.toml`.
 //!
-//! The file holds `key=value` lines:
+//! The `.vds` file holds `key=value` lines:
 //!
 //! ```text
 //! transport=websocket        ; or tcp
@@ -17,18 +19,21 @@
 //! rdp_fingerprint=...        ; SHA-256 of the RDP server certificate
 //! ```
 //!
-//! Environment: `FREERDP_PATH` picks the FreeRDP client, `FREERDP_ARGS` adds arguments that
-//! override the defaults.
+//! Configuration: `~/.vds-connect/config.toml`. Environment variables `FREERDP_PATH` and
+//! `FREERDP_ARGS` override the corresponding settings in `config.toml`.
 //!
 //! The log goes to a file (see `init_logging`); run from a terminal, it also goes there, together
 //! with FreeRDP's own output.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod config;
 mod finder;
 mod launcher;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod mstsc;
 mod tunnel;
 
 use std::collections::HashMap;
@@ -51,9 +56,9 @@ pub struct Connection {
 }
 
 pub enum Transport {
-    /// FreeRDP connects to the RDP server directly.
+    /// RDP client connects to the RDP server directly.
     Tcp { address: String, port: u16 },
-    /// FreeRDP connects to a local tunnel relaying raw RDP over this WebSocket.
+    /// RDP client connects to a local tunnel relaying raw RDP over this WebSocket.
     WebSocket {
         url: String,
         /// SHA-256 of the WebSocket server certificate, as hex (required for wss://).
@@ -65,16 +70,22 @@ fn main() {
     let console = std::io::stderr().is_terminal();
     let log = init_logging(console);
 
-    let path = std::env::args_os().nth(1).map(file_path);
+    let arg = std::env::args_os().nth(1);
+    if matches!(arg.as_deref().and_then(|s| s.to_str()), Some("--config" | "--settings")) {
+        open_config_and_exit();
+    }
+
+    let path = arg.map(file_path);
     #[cfg(target_os = "macos")]
     if path.is_none() {
         macos::run(log, console);
     }
 
-    let result = path
-        .context("usage: vds-connect <file.vds>")
-        .and_then(|path| connect(&path, log, console));
-    match result {
+    let Some(path) = path else {
+        open_config_and_exit();
+    };
+
+    match connect(&path, log, console) {
         // The tunnel threads end with the process.
         Ok(code) => std::process::exit(code),
         Err(error) => {
@@ -84,13 +95,46 @@ fn main() {
     }
 }
 
-/// Connects to what the `.vds` file at `path` names and returns FreeRDP's exit code.
+fn open_config_and_exit() -> ! {
+    match config::open_in_editor() {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            tracing::error!("{error:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Connects to what the `.vds` file at `path` names and returns the RDP client's exit code.
 fn connect(path: &Path, log: Option<File>, console: bool) -> Result<i32> {
     let text = fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let connection = parse(&text)?;
+    let cfg = config::Config::load()?;
 
-    let freerdp = finder::find()?;
-    tracing::info!(freerdp = %freerdp.display(), "found FreeRDP");
+    let use_mstsc = match cfg.client {
+        config::Client::Freerdp => false,
+        config::Client::Mstsc => {
+            #[cfg(windows)]
+            {
+                true
+            }
+            #[cfg(not(windows))]
+            {
+                tracing::warn!("client = \"mstsc\" is only supported on Windows; using FreeRDP");
+                false
+            }
+        }
+    };
+
+    // Locate FreeRDP before opening the tunnel so a missing binary does not consume a one-time
+    // WebSocket ticket.
+    let freerdp = if use_mstsc {
+        None
+    } else {
+        let path = finder::find(cfg.freerdp.path.as_deref())?;
+        tracing::info!(freerdp = %path.display(), "found FreeRDP");
+        Some(path)
+    };
 
     let (host, port) = match &connection.transport {
         Transport::Tcp { address, port } => (address.clone(), *port),
@@ -100,7 +144,21 @@ fn connect(path: &Path, log: Option<File>, console: bool) -> Result<i32> {
         }
     };
 
-    launcher::run(&freerdp, &host, port, &connection, log, console)
+    #[cfg(windows)]
+    if use_mstsc {
+        return mstsc::run(&host, port, &connection, &cfg.mstsc);
+    }
+
+    let freerdp = freerdp.context("FreeRDP path missing")?;
+    launcher::run(
+        &freerdp,
+        &host,
+        port,
+        &connection,
+        cfg.freerdp.args.as_deref(),
+        log,
+        console,
+    )
 }
 
 /// The path of a command line argument: the argument itself, or the path of a `file://` URI

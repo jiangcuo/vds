@@ -217,12 +217,15 @@ like `qm vncproxy`, pveproxy terminating the WebSocket).
 ## vds-connect
 
 The Proxmox VE console menu's RDP entry downloads a `.vds` file; `tools/vds-connect` opens it
-and runs FreeRDP, through a local tunnel over the `wss://` URL when the file says
-`transport=websocket`. The `vds-connect` workflow builds installers that make it the handler
-of `.vds` files: deb and rpm (FreeRDP comes from the distribution), a Windows x64 setup `.exe`
-with FreeRDP's nightly `sdl-freerdp.exe`, and a universal macOS `.dmg` with MacFreeRDP
-(macOS 15 or later; the app is signed ad hoc, so the first launch needs right-click → Open).
-`FREERDP_PATH` picks another FreeRDP client. See `tools/vds-connect/AGENTS.md`.
+and runs FreeRDP (or built-in `mstsc.exe` on Windows when configured), through a local tunnel
+over the `wss://` URL when the file says `transport=websocket`. The `vds-connect` workflow builds
+installers that make it the handler of `.vds` files: deb and rpm (FreeRDP comes from the
+distribution), a Windows x64 setup `.exe` (`Program Files`, with SDL3 `sdl-freerdp.exe` built in
+MSYS2 UCRT64 with Media Foundation H.264), and a universal macOS `.dmg` with MacFreeRDP (macOS 15
+or later; the app is signed ad hoc unless signing secrets are configured). Launching `vds-connect`
+without a `.vds` file (or with `--config`) creates and opens `~/.vds-connect/config.toml` in the
+system text editor; `FREERDP_PATH` and `FREERDP_ARGS` override it. See
+`tools/vds-connect/AGENTS.md`.
 
 ## Client requirements and known limits
 

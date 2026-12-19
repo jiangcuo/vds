@@ -47,7 +47,7 @@ file-associations = [
     { extensions = ["vds"], mime-type = "application/x-vds", description = "VDS connection", role = "viewer" },
 ]
 # Next to vds-connect.exe; matches nothing on the other systems.
-resources = ["packaging/freerdp/*.exe"]
+resources = ["packaging/freerdp/*.exe", "packaging/freerdp/*.dll"]
 
 [package.metadata.packager.deb]
 depends = ["freerdp3-sdl | freerdp-sdl | freerdp2-x11"]
@@ -56,6 +56,7 @@ files = { "packaging/vds-connect.xml" = "usr/share/mime/packages/vds-connect.xml
 
 [package.metadata.packager.nsis]
 installer-icon = "packaging/icons/out/vds-connect.ico"
+install-mode = "perMachine"
 
 [package.metadata.packager.macos]
 # Copied with its symlinks into Contents/MacOS, next to vds-connect. It needs macOS 15.

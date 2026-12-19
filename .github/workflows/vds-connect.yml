@@ -11,11 +11,6 @@ on:
       - tools/vds-connect/**
       - .github/workflows/vds-connect.yml
   workflow_dispatch:
-    inputs:
-      freerdp-windows-build:
-        description: Build number of freerdp-nightly-windows to bundle (empty for the last one)
-        type: string
-        default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -28,7 +23,9 @@ env:
   CARGO_PACKAGER_VERSION: 0.11.8
   CARGO_GENERATE_RPM_VERSION: 0.21.1
   MACFREERDP_URL: https://github.com/jiangcuo/freerdp-macos/releases/download/3.31.2-dev0/MacFreeRDP-macos-universal.dmg
-  FREERDP_WINDOWS_JOB: https://ci.freerdp.com/job/freerdp-nightly-windows
+  # Pinned FreeRDP release built in MSYS2 UCRT64 with Media Foundation H.264 (EGFX AVC420).
+  FREERDP_WINDOWS_REF: '3.35.0'
+  FREERDP_WINDOWS_COMMIT: '61927fa6a2a2176434cf9135bb70a0081da05e48'
 
 defaults:
   run:
@@ -116,19 +113,100 @@ jobs:
           name: vds-connect-icons
           path: tools/vds-connect/packaging/icons/out
 
-      # A nightly: the log keeps the build number and checksum of what went in.
-      - name: Download FreeRDP
-        env:
-          BUILD: ${{ inputs.freerdp-windows-build }}
+      - name: Restore cached FreeRDP
+        id: freerdp-cache
+        uses: actions/cache@v4
+        with:
+          path: tools/vds-connect/packaging/freerdp
+          key: freerdp-win64-sdl3-mf-${{ env.FREERDP_WINDOWS_COMMIT }}
+
+      - name: Checkout FreeRDP
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: FreeRDP/FreeRDP
+          ref: ${{ env.FREERDP_WINDOWS_COMMIT }}
+          path: freerdp-src
+
+      - name: Setup MSYS2 UCRT64
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-sdl3-ttf
+
+      # Built from the pinned FreeRDP commit with Media Foundation hardware H.264 (AVC420)
+      # because upstream's Windows nightly builds with WITH_GFX_H264=OFF.
+      - name: Build FreeRDP
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
         run: |
-          if [ -z "$BUILD" ]; then
-            BUILD=$(curl -fsSL "$FREERDP_WINDOWS_JOB/lastSuccessfulBuild/buildNumber")
-          fi
+          set -euo pipefail
+          build_dir="$(cygpath -u "$RUNNER_TEMP")/freerdp-build"
+          cmake -S ../../freerdp-src -B "$build_dir" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS='-D__STDC_NO_THREADS__=1' \
+            -DCMAKE_EXE_LINKER_FLAGS='-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic' \
+            -DUSE_UNWIND=OFF \
+            -DWITH_MEDIA_FOUNDATION=ON \
+            -DWITH_GFX_H264=ON \
+            -DWITH_INTERNAL_MD4=ON \
+            -DWITH_INTERNAL_MD5=ON \
+            -DWITH_INTERNAL_RC4=ON \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DZLIB_LIBRARY=/ucrt64/lib/libz.a \
+            -DWITH_OPUS=OFF \
+            -DCHANNEL_URBDRC=OFF \
+            -DWITH_CLIENT_SDL=ON \
+            -DWITH_CLIENT_SDL3=ON \
+            -DWITH_CLIENT_SDL2=OFF \
+            -DWITH_CLIENT_WINDOWS=OFF \
+            -DWITH_SDL_LINK_SHARED=OFF \
+            -DWITH_SDL_AUDIO=OFF \
+            -DWITH_SDL_IMAGE_DIALOGS=OFF \
+            -DWITH_SERVER=OFF \
+            -DWITH_SHADOW=OFF \
+            -DWITH_PROXY=OFF \
+            -DWITH_SAMPLE=OFF \
+            -DWITH_MANPAGES=OFF \
+            -DWITH_FFMPEG=OFF \
+            -DWITH_DSP_FFMPEG=OFF \
+            -DWITH_VIDEO_FFMPEG=OFF \
+            -DWITH_OPENH264=OFF \
+            -DWITH_SWSCALE=OFF \
+            -DWITH_WEBVIEW=OFF \
+            -DWITH_AAD=OFF \
+            -DWITH_VERBOSE_WINPR_ASSERT=OFF \
+            -DWITH_WINPR_TOOLS=OFF \
+            -DBUILD_SHARED_LIBS=OFF
+          ninja -C "$build_dir" sdl3-freerdp
+
+          rm -rf packaging/freerdp
           mkdir -p packaging/freerdp
-          curl -fsSL -o packaging/freerdp/sdl-freerdp.exe \
-            "$FREERDP_WINDOWS_JOB/$BUILD/arch=win64,label=vs2017/artifact/install/bin/sdl-freerdp.exe"
-          echo "freerdp-nightly-windows build $BUILD"
+          cp "$build_dir/client/SDL/SDL3/sdl-freerdp.exe" packaging/freerdp/sdl-freerdp.exe
+          strip packaging/freerdp/sdl-freerdp.exe
+          ldd packaging/freerdp/sdl-freerdp.exe | awk '/\/ucrt64\/bin\// {print $3}' | xargs -r -I{} cp {} packaging/freerdp/
+
+      - name: Verify FreeRDP
+        run: |
+          set -euo pipefail
+          ls -lh packaging/freerdp
           sha256sum packaging/freerdp/sdl-freerdp.exe
+          # Run with a minimal Windows PATH to ensure no MSYS2 DLLs are missing.
+          cfg=$(PATH="/c/Windows/System32:/c/Windows" MSYS2_ARG_CONV_EXCL='*' packaging/freerdp/sdl-freerdp.exe /buildconfig)
+          printf '%s\n' "$cfg" | grep -q 'WITH_GFX_H264=ON'
+          printf '%s\n' "$cfg" | grep -q 'WITH_MEDIA_FOUNDATION=ON'
+          printf '%s\n' "$cfg" | grep -q 'WITH_CLIENT_SDL3=ON'
+          printf '%s\n' "$cfg" | grep -q 'WITH_INTERNAL_RC4=ON'
 
       - name: Build
         run: cargo build --release --locked --target x86_64-pc-windows-msvc

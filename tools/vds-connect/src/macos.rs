@@ -5,8 +5,8 @@
 //! Each URL starts a connection on its own thread while the event loop keeps running, so files
 //! opened while a session is up (LaunchServices sends them to the running app) start sessions
 //! too. The process exits with the FreeRDP code of the last session to end. Files opened at
-//! launch arrive before `applicationDidFinishLaunching:`; if none did, the app was started
-//! without one and exits.
+//! launch arrive before `applicationDidFinishLaunching:`; if none did, the app was opened
+//! directly and launches the text editor on `~/.vds-connect/config.toml`.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -66,8 +66,7 @@ declare_class!(
         #[method(applicationDidFinishLaunching:)]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             if !OPENED.load(Ordering::SeqCst) {
-                tracing::error!("no .vds file given: open one from the Finder or the browser");
-                std::process::exit(1);
+                crate::open_config_and_exit();
             }
         }
     }
